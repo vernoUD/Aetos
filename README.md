@@ -1,8 +1,10 @@
 # Aetos
 
-**Immediate-mode C++20 UI library for Windows tools and editors.**
+**A modern C++20 UI library for building Windows tools and editors.**
 
-Aetos provides widgets, layout, theming, and input handling for desktop tools and embedded panels. Applications bind controls to their own C++ state. The core produces a portable draw list, and the Win32 backend renders it with Direct2D and DirectWrite on a D3D11 swap chain.
+Aetos is designed to be easy to use and customize. Build a working panel in a few lines of C++ by passing ordinary variables to controls. The immediate-mode API handles layout, input, and keyboard focus, with built-in themes you can change at runtime.
+
+Use the built-in window runner for a standalone tool or embed Aetos in an existing Win32 application. The portable core produces draw commands that the Windows backend renders with Direct2D and DirectWrite.
 
 **Project status:** Early development. The public API is subject to change.
 
