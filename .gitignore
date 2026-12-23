@@ -1,0 +1,8 @@
+/build*/
+/out/
+CMakeUserPresets.json
+*.user
+*.suo
+*.exe
+*.obj
+*.pdb
