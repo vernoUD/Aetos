@@ -1,16 +1,12 @@
 # Aetos
 
-Aetos is a Windows-first, immediate-mode C++20 UI library for tools, editors, and embedded panels. Widget calls bind directly to application-owned values. Aetos handles layout, interaction state, and draw command generation.
+**Immediate-mode C++20 UI library for Windows tools and editors.**
 
-- Text fields with UTF-8 editing, selection, undo and redo, clipboard integration, and a Windows IME adapter.
-- Animated checkboxes and switches, bounded integer fields, sliders, menus, and segmented controls.
-- Scroll regions, virtualized tables, and custom drawing and input primitives.
-- Runtime theming with configurable colors, spacing, and motion. Set `Theme::motion_seconds` to zero to disable the built-in transitions.
-- A standalone Win32 runner and an adapter for host-owned D3D11 swap chains. The Windows renderer uses Direct2D and DirectWrite.
+Aetos provides widgets, layout, theming, and input handling for desktop tools and embedded panels. Applications bind controls to their own C++ state. The core produces a portable draw list, and the Win32 backend renders it with Direct2D and DirectWrite on a D3D11 swap chain.
 
-Aetos is early in development. The public API may change. The core builds on Linux for headless testing, and the bundled window and renderer integration targets Windows.
+**Project status:** Early development. The public API is subject to change.
 
-## Quickstart
+## Quick start
 
 ```cpp
 #include <aetos/win32.hpp>
@@ -31,11 +27,13 @@ int main() {
 }
 ```
 
-The placement, focus order, and theme come from the UI context. Each control returns whether its bound value changed.
+The window runner calls the UI function each frame. Controls use the supplied values directly and report changes through their return values. See the [complete example](examples/quickstart.cpp).
 
-## Build and run
+## Build
 
-On Windows, use a Visual Studio Developer PowerShell with the C++ desktop tools, Windows SDK, and CMake 3.21 or newer.
+### Windows
+
+Install CMake 3.21 or newer, Visual Studio’s C++ desktop development tools, and a Windows SDK. Run the following from a Developer PowerShell:
 
 ```powershell
 cmake -S . -B build -A x64
@@ -44,7 +42,9 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-On Linux, use a C++20 compiler to build the core and run the headless tests.
+### Linux
+
+The portable core and headless tests build with CMake 3.21 or newer and a C++20 compiler.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -52,18 +52,30 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-## Use in your project
+## Integrate
 
-With Aetos as a subdirectory of your CMake project:
+Add Aetos as a CMake subdirectory:
 
 ```cmake
 add_subdirectory(external/aetos)
 target_link_libraries(my_app PRIVATE Aetos::aetos_win32)
 ```
 
-For an installed copy, run `cmake --install build --config Release --prefix <prefix>` and pass that prefix in `CMAKE_PREFIX_PATH` when configuring your app. Use `find_package(Aetos CONFIG REQUIRED)` in place of `add_subdirectory`. Link `Aetos::aetos` when supplying your own input and rendering adapter.
+To consume an installation, run `cmake --install build --config Release --prefix <prefix>`. Add the prefix to your application’s `CMAKE_PREFIX_PATH` and replace `add_subdirectory` with `find_package(Aetos CONFIG REQUIRED)`.
 
-The [core API](include/aetos/aetos.hpp) exposes frame input, widgets, and draw commands. The [Win32 API](include/aetos/win32.hpp) exposes the input adapter and renderer for integration into an existing host. The host owns its window, swap-chain resizing, and presentation. For interactive cells in a sortable or filtered table, give each row a stable ID scope.
+| Target | Provides |
+| --- | --- |
+| `Aetos::aetos` | [Portable UI core](include/aetos/aetos.hpp), including widgets, layout, frame input, and draw commands |
+| `Aetos::aetos_win32` | [Win32 integration](include/aetos/win32.hpp), including a window runner, input adapter, and Direct2D/DirectWrite renderer |
+
+For an existing Win32 application, forward window messages to `InputAdapter`, submit widgets between `Ui::begin_frame` and `Ui::end_frame`, and call `Renderer::paint` with the host’s swap chain. The host handles resizing and presentation.
+
+## UI capabilities
+
+- **Editing** — UTF-8 text fields, selection, clipboard, undo and redo, integer inputs, and sliders. The Win32 adapter handles IME composition and committed text.
+- **Composition** — Groups, columns, scroll regions, virtualized tables, popup menus, and primitives for custom drawing and input handling.
+- **Appearance** — Runtime themes for colors, spacing, and motion, plus animated checkboxes and switches. Set `Theme::motion_seconds` to zero for immediate transitions.
+- **Rendering** — Draw commands remain valid until the next frame begins. The Windows backend supports app-supplied font files and host-owned swap chains.
 
 ## License
 
