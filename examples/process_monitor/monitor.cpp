@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "collector.hpp"
+#include "demo_data.hpp"
 #include <aetos/win32.hpp>
 #include <algorithm>
 #include <array>
@@ -148,8 +149,8 @@ void metric(aetos::Ui& ui, std::string_view title, std::string_view value, std::
 
 class Monitor {
 public:
-    Monitor(Sampler& sampler, const aetos::win32::RedrawRequest& redraw)
-        : sampler_(sampler), redraw_(redraw) {}
+    Monitor(Sampler& sampler, const aetos::win32::RedrawRequest& redraw, bool demo)
+        : sampler_(sampler), redraw_(redraw), demo_(demo) {}
 
     void draw(aetos::Ui& ui) {
         if (settings_.layout == 0) {
@@ -199,10 +200,12 @@ private:
         }, [&] {
             if (ui.segmented("Process owner", filter_, filters)) refilter();
         });
-        const std::string count = snapshot_
+        std::string count = snapshot_
             ? std::to_string(visible_.size()) + " of " + std::to_string(snapshot_->processes.size()) + " processes"
             : "Waiting for the first sample";
-        ui.text(settings_.paused ? count + "  |  Sampling paused" : count);
+        if (demo_) count += "  |  Demo data";
+        if (settings_.paused) count += "  |  Sampling paused";
+        ui.text(count);
         bool resort = false;
         ui.split_panes("Processes and details", ui.remaining_height() - ui.theme().padding, fraction_,
             {.min_left = 284, .min_right = 190}, [&] {
@@ -310,7 +313,10 @@ private:
     }
     void draw_performance(aetos::Ui& ui) {
         ui.heading("Performance");
-        ui.text(settings_.paused ? "Last 60 seconds  |  Sampling paused" : "Last 60 seconds");
+        std::string summary = "Last 60 seconds";
+        if (demo_) summary += "  |  Demo data";
+        if (settings_.paused) summary += "  |  Sampling paused";
+        ui.text(summary);
         if (!snapshot_) {
             ui.text("Waiting for the first sample");
             return;
@@ -353,6 +359,7 @@ private:
 
     Sampler& sampler_;
     const aetos::win32::RedrawRequest& redraw_;
+    bool demo_;
     Settings settings_;
     std::shared_ptr<const Snapshot> snapshot_;
     std::vector<std::size_t> visible_;
@@ -368,10 +375,15 @@ private:
 };
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool demo = argc == 2 && std::string_view(argv[1]) == "--demo-data";
+    if (argc != 1 && !demo) {
+        std::fputs("Usage: aetos_process_monitor [--demo-data]\n", stderr);
+        return 2;
+    }
     aetos::win32::RedrawRequest redraw;
-    Sampler sampler(redraw);
-    Monitor monitor(sampler, redraw);
+    Sampler sampler(redraw, demo ? Sampler::Source(demo_snapshot) : Sampler::Source{});
+    Monitor monitor(sampler, redraw, demo);
     return aetos::win32::run(L"Aetos Process Monitor", false, [&](aetos::Ui& ui) {
         monitor.draw(ui);
     }, palette({}), {.width = 1180, .height = 760, .min_width = 790, .min_height = 660}, {},

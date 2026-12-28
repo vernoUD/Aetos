@@ -1,5 +1,5 @@
 if(WIN32 AND (NOT DEFINED AETOS_BUILD_EXAMPLES OR AETOS_BUILD_EXAMPLES))
-    add_executable(aetos_process_monitor monitor.cpp model.cpp collector.cpp)
+    add_executable(aetos_process_monitor monitor.cpp model.cpp collector.cpp demo_data.cpp)
     target_link_libraries(aetos_process_monitor PRIVATE aetos_win32 advapi32)
     if(MSVC)
         target_compile_options(aetos_process_monitor PRIVATE /utf-8)

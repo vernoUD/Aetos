@@ -8,6 +8,27 @@ Use the built-in window runner for a standalone tool or embed Aetos in an existi
 
 **Project status:** Early development. The public API is subject to change. See the [0.2.0 changelog](CHANGELOG.md).
 
+![Process Monitor in dark mode with a searchable process table beside the selected process and its CPU and memory history](docs/images/processes-dark.png)
+
+## Features
+
+- Immediate-mode controls with keyboard focus, UTF-8 editing, clipboard, undo, and Win32 IME composition.
+- Runtime themes, adjustable control motion, a centered card or full-window layout, and resizable split panes.
+- Virtualized tables with custom headers, scroll regions, and drawing primitives for controls and charts.
+- On-demand rendering, thread-safe redraw requests, and graphics recovery in the built-in Win32 runner.
+
+## Run Process Monitor
+
+From a Visual Studio Developer PowerShell with the C++ desktop tools and Windows SDK installed:
+
+```powershell
+cmake -S . -B build -A x64
+cmake --build build --config Release --target aetos_process_monitor
+.\build\examples\process_monitor\Release\aetos_process_monitor.exe --demo-data
+```
+
+With `--demo-data`, the app uses fixed fictional processes, paths, and histories. Omit the flag to sample the current machine. The demo requests read-only process information without elevation. Memory in the table is each process’s working set. The Settings page controls sampling, layout, theme, and motion. Pause keeps the latest snapshot visible.
+
 ## Quick start
 
 ```cpp
@@ -30,6 +51,16 @@ int main() {
 ```
 
 The window runner calls the UI function when it needs to draw. Controls use the supplied values directly and report changes through their return values. See the [complete example](examples/quickstart.cpp).
+
+## Process Monitor preview
+
+![Process Monitor in light mode with filtered Lumen processes and the selected renderer’s details](docs/images/processes-light.png)
+
+![Performance page with 60-second graphs of total CPU and physical memory](docs/images/performance.png)
+
+![Settings page with theme, layout, motion speed, refresh interval, and pause controls](docs/images/settings.png)
+
+![Screen recording of typing a process search, selecting a result, dragging the divider, and switching from dark to light mode](docs/images/process-monitor.gif)
 
 ## Build
 
@@ -81,13 +112,6 @@ Pass a pointer to a `win32::RedrawRequest` as the final argument to `run()` if a
 The built-in runner recreates its graphics resources on DXGI device removal or reset and keeps the same `Ui`. It exits with an HRESULT in the log after three consecutive recovery attempts without a successful present.
 
 When you own the swap chain, check `ResizeBuffers`, `Renderer::paint`, and `Present` for `DXGI_ERROR_DEVICE_REMOVED` or `DXGI_ERROR_DEVICE_RESET`. Log `ID3D11Device::GetDeviceRemovedReason()` before releasing the old device. Release the renderer target, unbind and release back-buffer references, and destroy the old renderer and device resources. Recreate the device, context, swap chain, and targets, then initialize a renderer with the new device. Keep the same `Ui` and take fresh `text_metrics()` from the new renderer. If painting returns `D2DERR_RECREATE_TARGET` and the device is healthy, rebuild the target by calling `paint` on the next frame.
-
-## UI capabilities
-
-- **Editing** — UTF-8 text fields, selection, clipboard, undo and redo, integer inputs, and sliders. The Win32 adapter handles IME composition and committed text.
-- **Composition** — Groups, columns, resizable split panes, scroll regions, virtualized tables, popup menus, and primitives for custom drawing and input handling.
-- **Appearance** — Runtime themes for colors, spacing, and motion, plus animated checkboxes and switches. Set `Theme::motion_seconds` to zero for immediate transitions.
-- **Rendering** — Draw commands remain valid until the next frame begins. The Windows backend supports app-supplied font files and host-owned swap chains.
 
 ## Use a full-window layout
 
