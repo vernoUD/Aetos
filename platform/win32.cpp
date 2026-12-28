@@ -840,17 +840,11 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
 }
 
-HRESULT create_device(ComPtr<ID3D11Device>& device, ComPtr<ID3D11DeviceContext>& context) {
+HRESULT create_device(D3D_DRIVER_TYPE driver, ComPtr<ID3D11Device>& device,
+                      ComPtr<ID3D11DeviceContext>& context) {
     constexpr UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
-                                      nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
-                                      nullptr, context.GetAddressOf());
-    if (FAILED(result)) {
-        result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
-                                  nullptr, 0, D3D11_SDK_VERSION, device.ReleaseAndGetAddressOf(),
-                                  nullptr, context.ReleaseAndGetAddressOf());
-    }
-    return result;
+    return D3D11CreateDevice(nullptr, driver, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION,
+                            device.ReleaseAndGetAddressOf(), nullptr, context.ReleaseAndGetAddressOf());
 }
 
 HRESULT create_swap_chain(HWND window, ID3D11Device* device,
@@ -919,8 +913,12 @@ struct SampleGraphics {
         host_target.Reset();
     }
 
-    HRESULT initialize(HWND window, Font font, bool measure) {
-        HRESULT result = create_device(device, context);
+    HRESULT initialize(HWND window, Font font, bool measure, D3D_DRIVER_TYPE driver,
+                       bool startup_fallback = false) {
+        HRESULT result = create_device(driver, device, context);
+        if (FAILED(result) && startup_fallback) {
+            result = create_device(D3D_DRIVER_TYPE_WARP, device, context);
+        }
         if (FAILED(result)) return result;
         result = create_swap_chain(window, device.Get(), swap_chain);
         if (FAILED(result)) return result;
@@ -965,13 +963,26 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
     std::size_t measured_frame = 0;
     using FrameClock = std::chrono::steady_clock;
     using Milliseconds = std::chrono::duration<double, std::milli>;
+    constexpr std::array retry_delays{std::chrono::milliseconds(100),
+        std::chrono::milliseconds(250), std::chrono::milliseconds(500)};
     auto previous_frame = FrameClock::now();
     bool idle = true;
     bool follow_up = true;
     bool occluded = false;
     auto graphics = std::make_unique<SampleGraphics>();
-    constexpr unsigned max_recovery_attempts = 3;
-    unsigned recovery_attempts = 0;
+    const bool measure = static_cast<bool>(observer);
+    std::size_t recovery_attempts = 0;
+    std::optional<FrameClock::time_point> recovery_at;
+    D3D_DRIVER_TYPE recovery_driver = D3D_DRIVER_TYPE_HARDWARE;
+    const auto prepare_retry = [&] {
+        graphics.reset();
+        const auto delay = recovery_attempts < retry_delays.size()
+            ? retry_delays[recovery_attempts] : std::chrono::milliseconds(0);
+        recovery_at = FrameClock::now() + delay;
+        follow_up = false;
+        idle = true;
+        occluded = false;
+    };
     const auto recover = [&](const char* operation, HRESULT failure) {
         failure = with_device_status(failure, graphics->device.Get());
         if (!device_lost(failure)) {
@@ -983,34 +994,24 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
             const HRESULT reason = graphics->device->GetDeviceRemovedReason();
             if (FAILED(reason) && reason != failure) log_graphics_failure("device status", reason);
         }
-        while (recovery_attempts < max_recovery_attempts) {
-            ++recovery_attempts;
-            graphics.reset();
-            graphics = std::make_unique<SampleGraphics>();
-            failure = graphics->initialize(window, font, static_cast<bool>(observer));
-            if (SUCCEEDED(failure)) {
-                state.redraw = true;
-                idle = true;
-                follow_up = true;
-                occluded = false;
-                return true;
-            }
-        }
-        log_graphics_failure("device recovery after three attempts", failure);
-        return false;
+        if (recovery_attempts > retry_delays.size()) return false;
+        prepare_retry();
+        return true;
     };
-    HRESULT result = graphics->initialize(window, font, static_cast<bool>(observer));
+    HRESULT result = graphics->initialize(window, font, measure, D3D_DRIVER_TYPE_HARDWARE, true);
     if (FAILED(result) && !recover("graphics initialization", result)) return 1;
 
     while (!state.closed) {
         if (!follow_up) {
             MSG message{};
-            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            for (unsigned messages = 0; messages < 64 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE);
+                 ++messages) {
                 if (message.message == WM_QUIT) return static_cast<int>(message.wParam);
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
+                if (state.closed) break;
                 // Publish the new hit boxes before dispatching another input that can use them.
-                if (state.input_boundary && !IsIconic(window) && !occluded) break;
+                if (!recovery_at && state.input_boundary && !IsIconic(window) && !occluded) break;
             }
         }
         if (state.closed) break;
@@ -1023,6 +1024,28 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
             idle = true;
             if (!wait_for_work(state, nullptr)) return 1;
             continue;
+        }
+        if (recovery_at) {
+            const auto remaining = *recovery_at - FrameClock::now();
+            if (remaining > FrameClock::duration::zero()) {
+                const auto timeout = std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
+                if (!wait_for_work(state, redraw_event, static_cast<DWORD>(timeout))) return 1;
+                continue;
+            }
+            const bool use_warp = recovery_attempts == retry_delays.size();
+            if (use_warp) std::fprintf(stderr, "Aetos hardware recovery exhausted. Trying WARP.\n");
+            recovery_driver = use_warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
+            ++recovery_attempts;
+            graphics = std::make_unique<SampleGraphics>();
+            result = graphics->initialize(window, font, measure, recovery_driver);
+            if (FAILED(result)) {
+                log_graphics_failure(use_warp ? "WARP recovery" : "hardware recovery", result);
+                if (use_warp) return 1;
+                prepare_retry();
+                continue;
+            }
+            recovery_at.reset();
+            state.redraw = true;
         }
         if (occluded) {
             follow_up = false;
@@ -1109,7 +1132,11 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
             continue;
         }
         occluded = result == DXGI_STATUS_OCCLUDED;
-        if (!occluded) recovery_attempts = 0;
+        if (!occluded && recovery_attempts != 0) {
+            std::fprintf(stderr, "Aetos rendering resumed on %s.\n",
+                recovery_driver == D3D_DRIVER_TYPE_HARDWARE ? "hardware" : "WARP");
+            recovery_attempts = 0;
+        }
     }
     return 0;
 }
