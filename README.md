@@ -109,7 +109,7 @@ Pass a pointer to a `win32::RedrawRequest` as the final argument to `run()` if a
 
 ### Device loss in an embedded host
 
-The built-in runner recreates its graphics resources on DXGI device removal or reset and keeps the same `Ui`. It exits with an HRESULT in the log after three consecutive recovery attempts without a successful present.
+The built-in runner recreates its graphics resources on DXGI device removal or reset and keeps the same `Ui`. During recovery it waits roughly 100, 250, and 500 ms before its hardware attempts while continuing to dispatch window messages. If those attempts fail, it tries WARP and logs which backend resumes rendering. If WARP also fails, it logs the HRESULT and exits. Startup can fall back to WARP immediately.
 
 When you own the swap chain, check `ResizeBuffers`, `Renderer::paint`, and `Present` for `DXGI_ERROR_DEVICE_REMOVED` or `DXGI_ERROR_DEVICE_RESET`. Log `ID3D11Device::GetDeviceRemovedReason()` before releasing the old device. Release the renderer target, unbind and release back-buffer references, and destroy the old renderer and device resources. Recreate the device, context, swap chain, and targets, then initialize a renderer with the new device. Keep the same `Ui` and take fresh `text_metrics()` from the new renderer. If painting returns `D2DERR_RECREATE_TARGET` and the device is healthy, rebuild the target by calling `paint` on the next frame.
 
@@ -127,6 +127,12 @@ ui.split_panes("Editor", 320.0f, left_fraction, {.min_left = 160, .min_right = 1
 ```
 
 Drag the divider or focus it with Tab and use Left, Right, Home, and End. Sizes are in device-independent pixels. If the window is too narrow for both minimum widths, the panes share the available space in proportion to their minimums. Widening the window restores the preferred split.
+
+## Native Windows release checks
+
+- Run Process Monitor with `--demo-data`, enable **Pause**, and let the window settle. Check CPU and GPU use with the window visible, minimized, covered, and with the search field focused. In a live run, resume sampling and confirm that process data updates while the window receives no input.
+- Enter and commit text with a Windows IME. Move the window between monitors with different scaling and check text placement and pointer hit regions. At the minimum window width, drag both ends of the divider and use Home and End while it is focused.
+- With approval to reset the GPU, run `dxcap -forcetdr` twice from another terminal, waiting for recovery after each run. Keep the search field focused with a query entered. After both resets, confirm the query and focus survive and the console logs `Aetos rendering resumed on hardware.`
 
 ## License
 
