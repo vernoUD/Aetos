@@ -61,6 +61,8 @@ public:
 
     // Supply absolute paths for bundled files.
     HRESULT initialize(ID3D11Device* device, Font font = {});
+    // On D2DERR_RECREATE_TARGET, repaint on the next frame. On DXGI device
+    // removal or reset, rebuild the host's graphics resources and initialize again.
     HRESULT paint(IDXGISwapChain1* swap_chain, const Ui& ui, float dpi);
     void release_target();
     // Use on the render thread after initialize(). The callbacks borrow this renderer.

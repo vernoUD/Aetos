@@ -27,6 +27,22 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+bool device_lost(HRESULT result) {
+    return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET;
+}
+
+HRESULT with_device_status(HRESULT result, ID3D11Device* device) {
+    if (FAILED(result) && !device_lost(result) && device) {
+        const HRESULT reason = device->GetDeviceRemovedReason();
+        if (FAILED(reason)) return reason == DXGI_ERROR_DEVICE_RESET ? reason : DXGI_ERROR_DEVICE_REMOVED;
+    }
+    return result;
+}
+
+void log_graphics_failure(const char* operation, HRESULT result) {
+    std::fprintf(stderr, "Aetos %s failed (0x%08lX)\n", operation, static_cast<unsigned long>(result));
+}
+
 float window_dpi(HWND window) {
     const UINT dpi = GetDpiForWindow(window);
     return dpi ? static_cast<float>(dpi) : 96.0f;
@@ -479,6 +495,7 @@ struct Renderer::Impl {
         float width = 0;
     };
 
+    ComPtr<ID3D11Device> device;
     ComPtr<ID2D1DeviceContext> context;
     ComPtr<IDWriteFactory> text_factory;
     ComPtr<IDWriteFontCollection1> font_collection;
@@ -592,6 +609,7 @@ HRESULT Renderer::initialize(ID3D11Device* device, Font font) {
         return result;
     }
     auto renderer = std::make_unique<Impl>();
+    renderer->device = device;
     result = d2d_device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
                                              renderer->context.GetAddressOf());
     if (FAILED(result)) {
@@ -642,7 +660,7 @@ HRESULT Renderer::paint(IDXGISwapChain1* swap_chain, const Ui& ui, float dpi) {
         ComPtr<IDXGISurface> surface;
         HRESULT result = swap_chain->GetBuffer(0, IID_PPV_ARGS(surface.GetAddressOf()));
         if (FAILED(result)) {
-            return result;
+            return with_device_status(result, impl_->device.Get());
         }
         const auto properties = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -650,7 +668,7 @@ HRESULT Renderer::paint(IDXGISwapChain1* swap_chain, const Ui& ui, float dpi) {
         result = context.CreateBitmapFromDxgiSurface(surface.Get(), &properties,
                                                     impl_->target.GetAddressOf());
         if (FAILED(result)) {
-            return result;
+            return with_device_status(result, impl_->device.Get());
         }
         context.SetTarget(impl_->target.Get());
         context.SetDpi(dpi, dpi);
@@ -716,8 +734,8 @@ HRESULT Renderer::paint(IDXGISwapChain1* swap_chain, const Ui& ui, float dpi) {
         context.PopAxisAlignedClip();
         --clip_depth;
     }
-    const HRESULT result = context.EndDraw();
-    if (result == D2DERR_RECREATE_TARGET) {
+    const HRESULT result = with_device_status(context.EndDraw(), impl_->device.Get());
+    if (result == D2DERR_RECREATE_TARGET || device_lost(result)) {
         release_target();
     }
     return result;
@@ -877,6 +895,57 @@ HRESULT create_host_target(ID3D11Device* device, IDXGISwapChain1* swap_chain,
     return device->CreateRenderTargetView(back_buffer.Get(), nullptr, target.GetAddressOf());
 }
 
+struct SampleGraphics {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IDXGISwapChain1> swap_chain;
+    ComPtr<ID3D11RenderTargetView> host_target;
+    Renderer renderer;
+    detail::GpuTimer timer;
+    UINT width = 0;
+    UINT height = 0;
+
+    ~SampleGraphics() {
+        release_targets();
+        if (context) context->ClearState();
+        swap_chain.Reset();
+        // DXGI can defer destruction of a flip chain until its context flushes.
+        if (context) context->Flush();
+    }
+
+    void release_targets() {
+        renderer.release_target();
+        if (context) context->OMSetRenderTargets(0, nullptr, nullptr);
+        host_target.Reset();
+    }
+
+    HRESULT initialize(HWND window, Font font, bool measure) {
+        HRESULT result = create_device(device, context);
+        if (FAILED(result)) return result;
+        result = create_swap_chain(window, device.Get(), swap_chain);
+        if (FAILED(result)) return result;
+        DXGI_SWAP_CHAIN_DESC1 description{};
+        result = swap_chain->GetDesc1(&description);
+        if (FAILED(result)) return result;
+        width = description.Width;
+        height = description.Height;
+        result = renderer.initialize(device.Get(), font);
+        if (FAILED(result)) return result;
+        if (measure) timer.initialize(device.Get(), context.Get());
+        return S_OK;
+    }
+
+    HRESULT resize(UINT new_width, UINT new_height) {
+        release_targets();
+        const HRESULT result = swap_chain->ResizeBuffers(0, new_width, new_height, DXGI_FORMAT_UNKNOWN, 0);
+        if (SUCCEEDED(result)) {
+            width = new_width;
+            height = new_height;
+        }
+        return result;
+    }
+};
+
 bool wait_for_work(SampleWindow& state, HANDLE redraw_event, DWORD timeout = INFINITE) {
     const DWORD count = redraw_event ? 1 : 0;
     const DWORD result = MsgWaitForMultipleObjectsEx(count, redraw_event ? &redraw_event : nullptr,
@@ -892,42 +961,46 @@ bool wait_for_work(SampleWindow& state, HANDLE redraw_event, DWORD timeout = INF
 int render_sample(HWND window, SampleWindow& state, bool embedded,
                   const std::function<void(Ui&)>& draw, Theme theme, Font font,
                   const FrameObserver& observer, HANDLE redraw_event) {
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> context;
-    HRESULT result = create_device(device, context);
-    if (FAILED(result)) {
-        return 1;
-    }
-    ComPtr<IDXGISwapChain1> swap_chain;
-    result = create_swap_chain(window, device.Get(), swap_chain);
-    if (FAILED(result)) {
-        return 1;
-    }
-    Renderer renderer;
-    result = renderer.initialize(device.Get(), font);
-    if (FAILED(result)) {
-        std::fprintf(stderr, "Aetos renderer initialization failed (0x%08lX)\n",
-            static_cast<unsigned long>(result));
-        return 1;
-    }
-    DXGI_SWAP_CHAIN_DESC1 description{};
-    result = swap_chain->GetDesc1(&description);
-    if (FAILED(result)) {
-        return 1;
-    }
-    UINT current_width = description.Width;
-    UINT current_height = description.Height;
-    ComPtr<ID3D11RenderTargetView> host_target;
     Ui ui(theme);
-    detail::GpuTimer gpu_timer;
     std::size_t measured_frame = 0;
-    if (observer) gpu_timer.initialize(device.Get(), context.Get());
     using FrameClock = std::chrono::steady_clock;
     using Milliseconds = std::chrono::duration<double, std::milli>;
     auto previous_frame = FrameClock::now();
     bool idle = true;
     bool follow_up = true;
     bool occluded = false;
+    auto graphics = std::make_unique<SampleGraphics>();
+    constexpr unsigned max_recovery_attempts = 3;
+    unsigned recovery_attempts = 0;
+    const auto recover = [&](const char* operation, HRESULT failure) {
+        failure = with_device_status(failure, graphics->device.Get());
+        if (!device_lost(failure)) {
+            log_graphics_failure(operation, failure);
+            return false;
+        }
+        log_graphics_failure(operation, failure);
+        if (graphics->device) {
+            const HRESULT reason = graphics->device->GetDeviceRemovedReason();
+            if (FAILED(reason) && reason != failure) log_graphics_failure("device status", reason);
+        }
+        while (recovery_attempts < max_recovery_attempts) {
+            ++recovery_attempts;
+            graphics.reset();
+            graphics = std::make_unique<SampleGraphics>();
+            failure = graphics->initialize(window, font, static_cast<bool>(observer));
+            if (SUCCEEDED(failure)) {
+                state.redraw = true;
+                idle = true;
+                follow_up = true;
+                occluded = false;
+                return true;
+            }
+        }
+        log_graphics_failure("device recovery after three attempts", failure);
+        return false;
+    };
+    HRESULT result = graphics->initialize(window, font, static_cast<bool>(observer));
+    if (FAILED(result) && !recover("graphics initialization", result)) return 1;
 
     while (!state.closed) {
         if (!follow_up) {
@@ -955,8 +1028,11 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
             follow_up = false;
             idle = true;
             if (!wait_for_work(state, redraw_event, 100)) return 1;
-            result = swap_chain->Present(0, DXGI_PRESENT_TEST);
-            if (FAILED(result)) return 1;
+            result = graphics->swap_chain->Present(0, DXGI_PRESENT_TEST);
+            if (FAILED(result)) {
+                if (!recover("Present test", result)) return 1;
+                continue;
+            }
             occluded = result == DXGI_STATUS_OCCLUDED;
             state.redraw = true;
             continue;
@@ -964,34 +1040,32 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
         // Consume requests before drawing so a request made during draw() survives.
         if (redraw_event && WaitForSingleObject(redraw_event, 0) == WAIT_OBJECT_0) state.redraw = true;
         if (!state.redraw && !follow_up && !ui.redraw_needed()
-                && width == current_width && height == current_height) {
+                && width == graphics->width && height == graphics->height) {
             idle = true;
             if (!wait_for_work(state, redraw_event)) return 1;
             continue;
         }
         state.redraw = false;
         state.input_boundary = false;
-        if (width != current_width || height != current_height) {
-            renderer.release_target();
-            host_target.Reset();
-            result = swap_chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
+        if (width != graphics->width || height != graphics->height) {
+            result = graphics->resize(width, height);
             if (FAILED(result)) {
-                return 1;
+                if (!recover("ResizeBuffers", result)) return 1;
+                continue;
             }
-            current_width = width;
-            current_height = height;
         }
-        if (!host_target) {
-            result = create_host_target(device.Get(), swap_chain.Get(), host_target);
+        if (!graphics->host_target) {
+            result = create_host_target(graphics->device.Get(), graphics->swap_chain.Get(), graphics->host_target);
             if (FAILED(result)) {
-                return 1;
+                if (!recover("render target creation", result)) return 1;
+                continue;
             }
         }
 
         constexpr float standalone_background[] = {0.055f, 0.071f, 0.090f, 1.0f};
         constexpr float embedded_background[] = {0.110f, 0.150f, 0.190f, 1.0f};
-        context->ClearRenderTargetView(host_target.Get(),
-                                       embedded ? embedded_background : standalone_background);
+        graphics->context->ClearRenderTargetView(graphics->host_target.Get(),
+            embedded ? embedded_background : standalone_background);
         const float dpi = window_dpi(window);
         const float scale = 96.0f / dpi;
         const auto frame_start = FrameClock::now();
@@ -1002,7 +1076,7 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
         auto input = state.input.take_frame();
         // Application code can change state after it has submitted the affected widgets.
         follow_up = !input.events.empty();
-        input.metrics = renderer.text_metrics();
+        input.metrics = graphics->renderer.text_metrics();
         const auto build_start = observer ? FrameClock::now() : FrameClock::time_point{};
         ui.begin_frame(static_cast<float>(width) * scale, static_cast<float>(height) * scale, input,
                        delta_seconds);
@@ -1010,25 +1084,32 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
         ui.end_frame();
         const auto build_end = observer ? FrameClock::now() : FrameClock::time_point{};
         state.input.set_text_input_rect(window, ui.caret_rect());
-        if (observer) gpu_timer.begin(measured_frame);
+        if (observer) graphics->timer.begin(measured_frame);
         const auto submit_start = observer ? FrameClock::now() : FrameClock::time_point{};
-        result = renderer.paint(swap_chain.Get(), ui, dpi);
+        result = graphics->renderer.paint(graphics->swap_chain.Get(), ui, dpi);
         const auto submit_end = observer ? FrameClock::now() : FrameClock::time_point{};
-        if (observer) gpu_timer.end();
-        if (observer && SUCCEEDED(result)) {
+        if (observer) graphics->timer.end(SUCCEEDED(result));
+        if (result == D2DERR_RECREATE_TARGET) {
+            state.redraw = true;
+            continue;
+        }
+        if (FAILED(result)) {
+            if (!recover("renderer paint", result)) return 1;
+            continue;
+        }
+        if (observer) {
             observer(Milliseconds(build_end - build_start).count(),
-                     Milliseconds(submit_end - submit_start).count(), gpu_timer.poll());
+                     Milliseconds(submit_end - submit_start).count(), graphics->timer.poll());
             ++measured_frame;
         }
-        if (FAILED(result) && result != D2DERR_RECREATE_TARGET) {
-            return 1;
-        }
 
-        result = swap_chain->Present(1, 0);
+        result = graphics->swap_chain->Present(1, 0);
         if (FAILED(result)) {
-            return 1;
+            if (!recover("Present", result)) return 1;
+            continue;
         }
         occluded = result == DXGI_STATUS_OCCLUDED;
+        if (!occluded) recovery_attempts = 0;
     }
     return 0;
 }

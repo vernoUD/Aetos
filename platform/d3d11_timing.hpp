@@ -34,12 +34,12 @@ public:
         active_ = true;
     }
 
-    void end() {
+    void end(bool keep = true) {
         if (!active_) return;
         auto& slot = slots_[(first_ + count_) % slots_.size()];
         context_->End(slot.end.Get());
         context_->End(slot.clock.Get());
-        ++count_;
+        if (keep) ++count_;
         active_ = false;
     }
 

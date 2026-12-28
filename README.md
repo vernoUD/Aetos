@@ -72,6 +72,12 @@ To consume an installation, run `cmake --install build --config Release --prefix
 
 For an existing Win32 application, forward window messages to `InputAdapter`, submit widgets between `Ui::begin_frame` and `Ui::end_frame`, and call `Renderer::paint` with the host’s swap chain. The host handles resizing and presentation.
 
+### Device loss in an embedded host
+
+The built-in runner recreates its graphics resources on DXGI device removal or reset and keeps the same `Ui`. It exits with an HRESULT in the log after three consecutive recovery attempts without a successful present.
+
+When you own the swap chain, check `ResizeBuffers`, `Renderer::paint`, and `Present` for `DXGI_ERROR_DEVICE_REMOVED` or `DXGI_ERROR_DEVICE_RESET`. Log `ID3D11Device::GetDeviceRemovedReason()` before releasing the old device. Release the renderer target, unbind and release back-buffer references, and destroy the old renderer and device resources. Recreate the device, context, swap chain, and targets, then initialize a renderer with the new device. Keep the same `Ui` and take fresh `text_metrics()` from the new renderer. If painting returns `D2DERR_RECREATE_TARGET` and the device is healthy, rebuild the target by calling `paint` on the next frame.
+
 ## UI capabilities
 
 - **Editing** — UTF-8 text fields, selection, clipboard, undo and redo, integer inputs, and sliders. The Win32 adapter handles IME composition and committed text.
