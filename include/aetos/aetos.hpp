@@ -227,6 +227,7 @@ private:
     void paint(DrawCommand command, bool overlay = false);
     void label(Rect bounds, std::string_view value, Color color, float size,
         bool emphasized = false, bool overlay = false);
+    [[nodiscard]] float measure_text(std::string_view value, float size) const;
     void draw_control(Rect bounds, Id id, bool primary = false);
     [[nodiscard]] ControlMotion control_motion(Id id, Rect bounds, bool checked);
     void draw_control_feedback(Rect bounds, const ControlMotion& motion);

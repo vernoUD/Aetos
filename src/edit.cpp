@@ -127,6 +127,15 @@ std::size_t closest_offset(std::string_view text, float x, const auto& measure) 
 
 } // namespace
 
+float Ui::measure_text(std::string_view value, float size) const {
+    if (value.empty()) return 0.0f;
+    if (metrics_.width) {
+        const float width = metrics_.width(metrics_.context, value, size);
+        if (std::isfinite(width) && width >= 0.0f) return width;
+    }
+    return fallback_width(value, size);
+}
+
 bool Ui::edit_text(std::string_view title, std::string& value, TextEdit& state, bool numeric,
         std::string_view placeholder) {
     const Id widget = id(title);
@@ -138,12 +147,7 @@ bool Ui::edit_text(std::string_view title, std::string& value, TextEdit& state, 
         std::max(0.0f, field.width - 2 * padding), std::max(0.0f, field.height - 2)};
     const bool focused = focus_ == widget;
     const auto measure = [&](std::string_view text) {
-        if (text.empty()) return 0.0f;
-        if (metrics_.width) {
-            const float width = metrics_.width(metrics_.context, text, theme_.font_size);
-            if (std::isfinite(width) && width >= 0.0f) return width;
-        }
-        return fallback_width(text, theme_.font_size);
+        return measure_text(text, theme_.font_size);
     };
     state.seen = frame_;
     if (state.saved != value) {

@@ -265,6 +265,65 @@ void test_sidebar_and_toggle() {
     check(start_maximized && show_guides && toggle_changes == 2, "page transitions preserve toggle values");
 }
 
+void test_segmented_centering(aetos::Theme theme) {
+    constexpr std::array<std::string_view, 2> options{"Blue", "Extra long caption"};
+    constexpr std::array<aetos::Color, 1> swatches{{{19, 101, 165}}};
+    const auto measure = [](void*, std::string_view label, float) { return 7.0f * label.size(); };
+    aetos::Ui ui{theme};
+    std::size_t selected = 0;
+    const auto frame = [&](float width, std::initializer_list<aetos::Event> events = {}) {
+        ui.begin_frame(width, 480, {.events = events, .metrics = {nullptr, measure}});
+        const bool changed = ui.segmented("Accent", selected, options, swatches);
+        ui.end_frame();
+        return changed;
+    };
+    const auto track_bounds = [&] {
+        const auto commands = ui.commands();
+        const auto track = std::ranges::find_if(commands, [&](const aetos::DrawCommand& command) {
+            return command.kind == aetos::DrawKind::fill && command.bounds.height == theme.control_height;
+        });
+        check(track != commands.end(), "segmented control has a track");
+        return track->bounds;
+    };
+    const auto swatch_bounds = [&]() -> std::optional<aetos::Rect> {
+        for (const auto& command : ui.commands()) {
+            if (command.kind == aetos::DrawKind::fill && command.color.r == swatches[0].r
+                    && command.color.g == swatches[0].g && command.color.b == swatches[0].b) {
+                return command.bounds;
+            }
+        }
+        return {};
+    };
+    const auto near = [](float a, float b) { return std::abs(a - b) < 0.01f; };
+
+    frame(640);
+    const auto track = track_bounds();
+    const float item_width = (track.width - 6) / 2;
+    const auto swatch = swatch_bounds();
+    const auto first = text_bounds(ui, options[0]);
+    const auto second = text_bounds(ui, options[1]);
+    check(swatch && near((swatch->x + first.x + measure(nullptr, options[0], 0)) / 2,
+              track.x + 3 + item_width / 2),
+        "the swatch and label are centered together");
+    check(near(second.x + measure(nullptr, options[1], 0) / 2, track.x + 3 + item_width * 1.5f),
+        "a plain segmented label is centered");
+
+    const float x = track.x + track.width - 5;
+    const float y = track.y + track.height / 2;
+    check(frame(640, {{.kind = aetos::EventKind::pointer_down, .x = x, .y = y},
+                         {.kind = aetos::EventKind::pointer_up, .x = x, .y = y}})
+            && selected == 1 && near(text_bounds(ui, options[1]).x, second.x),
+        "clicking beyond the caption selects the segment without moving the labels");
+
+    frame(164);
+    const auto narrow_track = track_bounds();
+    const auto clipped = text_bounds(ui, options[1]);
+    check(!swatch_bounds() && clipped.x >= narrow_track.x + narrow_track.width / 2
+            && clipped.x + clipped.width <= narrow_track.x + narrow_track.width
+            && clipped.width < measure(nullptr, options[1], 0),
+        "narrow segments keep long captions within their own bounds and omit swatches that do not fit");
+}
+
 void test_segmented_and_action_bar() {
     using FooterAction = aetos::Ui::FooterAction;
     constexpr std::array<std::string_view, 3> options{"System", "Light", "Dark"};
@@ -648,6 +707,12 @@ int main() {
     test_scoped_ids();
     test_accumulated_events();
     test_sidebar_and_toggle();
+    test_segmented_centering({});
+    aetos::Theme light;
+    light.canvas = {244, 247, 250};
+    light.text = {23, 38, 48};
+    light.workspace = aetos::Theme::Workspace{{233, 238, 242}, {238, 242, 245}, {251, 253, 254}};
+    test_segmented_centering(light);
     test_segmented_and_action_bar();
     test_control_motion();
     test_change_review(1080.0f);

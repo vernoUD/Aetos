@@ -22,17 +22,29 @@ bool near(std::optional<double> result, double expected) {
     return result && std::abs(*result - expected) < 0.0001;
 }
 
+Process measured_process(ProcessId id, std::string_view name, ProcessKind kind,
+        double cpu_percent, std::uint64_t memory_bytes) {
+    Process process{};
+    process.id = id;
+    process.name = name;
+    process.kind = kind;
+    process.cpu_percent = cpu_percent;
+    process.memory_bytes = memory_bytes;
+    return process;
+}
+
 void test_filter_and_sort() {
+    Process inaccessible{};
+    inaccessible.id = {80, std::nullopt};
+    inaccessible.name = "Other.exe";
+    inaccessible.access_denied = true;
     const std::array processes{
-        Process{.id = {20, 100}, .name = "Explorer.exe", .kind = ProcessKind::user,
-                .cpu_percent = 12.0, .memory_bytes = 500},
-        Process{.id = {100, 200}, .name = "System", .kind = ProcessKind::system,
-                .cpu_percent = 2.0, .memory_bytes = 1200},
-        Process{.id = {80, std::nullopt}, .name = "Other.exe", .access_denied = true},
-        Process{.id = {9, 800}, .name = "explorer.EXE", .kind = ProcessKind::user,
-                .cpu_percent = 12.0, .memory_bytes = 100},
-        Process{.id = {40, 900}, .name = "helper.exe", .kind = ProcessKind::system,
-                .cpu_percent = std::numeric_limits<double>::quiet_NaN(), .memory_bytes = 0},
+        measured_process({20, 100}, "Explorer.exe", ProcessKind::user, 12.0, 500),
+        measured_process({100, 200}, "System", ProcessKind::system, 2.0, 1200),
+        inaccessible,
+        measured_process({9, 800}, "explorer.EXE", ProcessKind::user, 12.0, 100),
+        measured_process({40, 900}, "helper.exe", ProcessKind::system,
+            std::numeric_limits<double>::quiet_NaN(), 0),
     };
     const Sort pid_ascending{SortColumn::pid, false};
     check(filter_and_sort(processes, "ExPLORER", Filter::all, pid_ascending)
@@ -69,8 +81,11 @@ void test_cpu_percentages() {
     check(!system_cpu_percent(system, {.idle = 25, .kernel = 55, .user = 40}),
         "regressed system counters are unavailable");
 
-    const Process previous{.id = {25, 100}, .cpu_ticks = 20'000'000};
-    Process next{.id = {25, 100}, .cpu_ticks = 25'000'000};
+    Process previous{};
+    previous.id = {25, 100};
+    previous.cpu_ticks = 20'000'000;
+    Process next = previous;
+    next.cpu_ticks = 25'000'000;
     check(near(process_cpu_percent(previous, next, 1s, 2), 25.0),
         "process CPU is normalized by elapsed time and logical processor count");
     check(near(process_cpu_percent(previous, next, 250ms, 2), 100.0),

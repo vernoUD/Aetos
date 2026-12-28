@@ -539,13 +539,24 @@ bool Ui::segmented(std::string_view title, std::size_t& selected,
         if (option == focus_)
             paint({DrawKind::stroke, item, theme_.focus, theme_.radius, 2});
         Rect caption = inset_x(item, 9);
-        if (i < swatches.size() && caption.width >= 25) {
-            paint({DrawKind::fill, {caption.x, item.y + (item.height - 12) / 2, 12, 12}, swatches[i], 6});
-            caption.x += 19;
-            caption.width -= 19;
+        if (caption.width <= 0.0f) continue;
+        constexpr float swatch_size = 12.0f;
+        constexpr float swatch_gap = 7.0f;
+        const bool show_swatch = i < swatches.size() && caption.width >= 25.0f && item.height >= swatch_size;
+        const float swatch_width = show_swatch ? swatch_size + swatch_gap : 0.0f;
+        const float available = caption.width - swatch_width;
+        const float label_width = std::min(available, measure_text(options[i], theme_.font_size));
+        const float offset = (available - label_width) / 2;
+        caption.x += offset;
+        if (show_swatch) {
+            paint({DrawKind::fill, {caption.x, item.y + (item.height - swatch_size) / 2,
+                swatch_size, swatch_size}, swatches[i], swatch_size / 2});
         }
+        caption.x += swatch_width;
+        caption.width = available - offset;
+        // Keep the measured width stable when selection changes.
         label(caption, options[i], active ? theme_.selected_control.value_or(theme_.accent) : theme_.muted,
-            theme_.font_size, active);
+            theme_.font_size);
     }
     pop_id();
     return previous != selected;
