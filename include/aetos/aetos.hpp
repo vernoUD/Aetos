@@ -96,6 +96,7 @@ public:
     struct Detail { std::string_view label, value; };
     struct Change { std::string_view label, before, after; };
     struct Column { std::string_view label; float weight = 1.0f; };
+    struct SplitPaneLimits { float min_left = 0.0f, min_right = 0.0f; };
     struct Widget { Rect bounds; bool hovered, focused, pressed, activated; };
     Ui() = default;
     explicit Ui(Theme theme) : theme_(theme) {}
@@ -157,6 +158,12 @@ public:
     void scroll_region(std::string_view key, float height, const std::function<void()>& draw);
     void columns(float left_fraction, float gap, const std::function<void()>& left,
         const std::function<void()>& right);
+    // Each pane is clipped to its bounds. The minimum widths and height are in DIPs.
+    // Drag the divider or focus it and use Left, Right, Home, and End.
+    // Returns true and updates left_fraction when the user moves the divider.
+    // If both minimums cannot fit, shrink the panes in proportion to their minimums.
+    bool split_panes(std::string_view key, float height, float& left_fraction, SplitPaneLimits limits,
+        const std::function<void()>& left, const std::function<void()>& right);
     // Calls draw_cell only for visible cells. Scope interactive content with a
     // stable row key when rows may be reordered or filtered.
     void table(std::string_view key, std::span<const Column> columns, std::size_t rows,
@@ -180,6 +187,7 @@ private:
     using Id = std::uint64_t;
     enum class HitKind { control, combo, option, list, row, scroll };
     struct Hit { Id id; Rect bounds; HitKind kind; std::size_t index{}; };
+    struct SplitDrag { Id id; float offset; };
     struct Action {
         enum class Kind { click, key, wheel, dismiss, text, press, release } kind;
         Hit hit;
@@ -239,6 +247,7 @@ private:
     Id focus_{}, popup_{}, previous_popup_{};
     std::size_t highlighted_{}, previous_highlighted_{}, frame_{};
     std::optional<Hit> pressed_;
+    std::optional<SplitDrag> split_drag_;
     std::vector<Id> scopes_, focus_order_, previous_focus_order_;
     std::vector<Hit> hits_, previous_hits_, overlay_hits_;
     std::vector<Action> actions_;

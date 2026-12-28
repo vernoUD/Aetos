@@ -5,6 +5,8 @@
 
 namespace aetos {
 
+enum class FrameLayout { card, full_window };
+
 struct Color {
     std::uint8_t r;
     std::uint8_t g;
@@ -40,6 +42,7 @@ struct Theme {
     float motion_seconds = 0.14f;
     std::optional<Color> selected_control{};
     std::optional<Workspace> workspace{};
+    FrameLayout frame_layout = FrameLayout::card;
 };
 
 } // namespace aetos

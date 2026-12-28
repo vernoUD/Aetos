@@ -75,6 +75,7 @@ Ui::ScrollRegion::~ScrollRegion() {
     auto& state = ui_.regions_.at(widget_);
     state.extent = extent;
     state.offset = std::min(offset_, limit);
+    ui_.redraw_needed_ |= state.offset != offset_;
 
     if (limit > 0.0 && bounds_.height > 0.0f && bounds_.width >= scroll_gutter) {
         const float thumb_height = std::clamp(
@@ -120,6 +121,124 @@ void Ui::columns(float left_fraction, float gap, const std::function<void()>& le
     cursor_ = std::max(cursor_, left_bottom);
     content_x_ = original_x;
     content_width_ = original_width;
+}
+
+bool Ui::split_panes(std::string_view key, float height, float& left_fraction, SplitPaneLimits limits,
+        const std::function<void()>& left, const std::function<void()>& right) {
+    height = positive_dimension(height);
+    if (height == 0.0f) return false;
+
+    const Id divider_id = id(key);
+    const Rect bounds = row(height);
+    const float spacing = std::min(bounds.width, std::max(8.0f, theme_.gap));
+    const float usable = bounds.width - spacing;
+    const float min_left = positive_dimension(limits.min_left);
+    const float min_right = positive_dimension(limits.min_right);
+    const double minimum_total = static_cast<double>(min_left) + min_right;
+    const float lower = minimum_total > usable
+        ? static_cast<float>(usable * (min_left / minimum_total)) : min_left;
+    const float upper = minimum_total > usable ? lower : std::max(lower, usable - min_right);
+    const float preferred = std::isfinite(left_fraction) ? std::clamp(left_fraction, 0.0f, 1.0f) : 0.5f;
+    float left_width = std::clamp(usable * preferred, lower, upper);
+    bool changed = false;
+    const auto resize = [&](float width) {
+        if (!std::isfinite(width)) return;
+        const float clamped = std::clamp(width, lower, upper);
+        if (std::abs(clamped - left_width) >= 0.001f) {
+            left_width = clamped;
+            left_fraction = clamped / usable;
+            changed = true;
+        }
+    };
+
+    const bool adjustable = upper > lower;
+    const bool dragging = adjustable && pressed_ && pressed_->id == divider_id;
+    std::optional<float> drag_offset;
+    if (split_drag_ && split_drag_->id == divider_id) {
+        drag_offset = split_drag_->offset;
+        split_drag_.reset();
+    }
+    if (adjustable) {
+        constexpr float key_step = 8.0f;
+        for (const Action& action : actions_) {
+            if (action.hit.id != divider_id) continue;
+            if (action.kind == Action::Kind::press) {
+                drag_offset = action.x - (bounds.x + left_width);
+            } else if (action.kind == Action::Kind::release && drag_offset) {
+                resize(action.x - bounds.x - *drag_offset);
+                drag_offset.reset();
+            } else if (action.kind == Action::Kind::key) {
+                switch (action.key) {
+                case Key::left: resize(left_width - key_step); break;
+                case Key::right: resize(left_width + key_step); break;
+                case Key::home: resize(lower); break;
+                case Key::end: resize(upper); break;
+                default: break;
+                }
+            }
+        }
+        if (dragging && drag_offset) {
+            resize(pointer_x_ - bounds.x - *drag_offset);
+            split_drag_ = SplitDrag{divider_id, *drag_offset};
+        }
+    }
+
+    const Rect divider{bounds.x + left_width, bounds.y, spacing, bounds.height};
+    if (spacing > 0.0f) {
+        if (adjustable) add_hit(divider_id, divider);
+        const bool hovered = adjustable && contains(intersection(clip_, divider), pointer_x_, pointer_y_);
+        const bool focused = adjustable && focus_ == divider_id;
+        fill(divider, dragging ? theme_.pressed : hovered ? theme_.hover : theme_.canvas);
+        const float rule_width = std::min(spacing, focused || dragging ? 2.0f : 1.0f);
+        fill({divider.x + (spacing - rule_width) / 2, bounds.y, rule_width, bounds.height},
+            focused ? theme_.focus : dragging ? theme_.accent : theme_.border);
+    }
+
+    const Rect previous_clip = clip_;
+    const Rect previous_review = review_area_;
+    const float next_cursor = cursor_;
+    const float previous_workspace_width = workspace_width_;
+    const float previous_workspace_bottom = workspace_bottom_;
+    const bool previous_grouped = grouped_;
+    const bool previous_first_group_row = first_group_row_;
+    const auto draw_pane = [&](std::string_view side, Rect pane, const std::function<void()>& draw) {
+        if (!draw) return;
+        const Rect pane_clip = intersection(previous_clip, pane);
+        clip_ = pane_clip;
+        review_area_ = {};
+        cursor_ = pane.y;
+        content_x_ = pane.x;
+        workspace_width_ = content_width_ = pane.width;
+        workspace_bottom_ = pane.y + pane.height;
+        grouped_ = first_group_row_ = false;
+        paint({DrawKind::clip_begin, pane_clip});
+        push_id(key);
+        push_id(side);
+        const auto finish = [&] {
+            pop_id();
+            pop_id();
+            paint({DrawKind::clip_end, pane_clip});
+            clip_ = previous_clip;
+            review_area_ = previous_review;
+            cursor_ = next_cursor;
+            content_x_ = bounds.x;
+            content_width_ = bounds.width;
+            workspace_width_ = previous_workspace_width;
+            workspace_bottom_ = previous_workspace_bottom;
+            grouped_ = previous_grouped;
+            first_group_row_ = previous_first_group_row;
+        };
+        try {
+            draw();
+        } catch (...) {
+            finish();
+            throw;
+        }
+        finish();
+    };
+    draw_pane("left", {bounds.x, bounds.y, left_width, bounds.height}, left);
+    draw_pane("right", {divider.x + spacing, bounds.y, usable - left_width, bounds.height}, right);
+    return changed;
 }
 
 void Ui::table(std::string_view key, std::span<const Column> columns, std::size_t rows,

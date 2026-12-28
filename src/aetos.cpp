@@ -88,9 +88,11 @@ void Ui::begin_frame(float width, float height, const Input& input, float delta_
     for (const Event& event : input.events) route(event);
     popup_ = 0;
 
-    const float card_width = std::clamp(window_.width - 2 * theme_.padding, 0.0f, 560.0f);
+    const bool full_window = theme_.frame_layout == FrameLayout::full_window;
+    const float card_width = full_window ? window_.width
+        : std::clamp(window_.width - 2 * theme_.padding, 0.0f, 560.0f);
     const float card_x = (window_.width - card_width) / 2;
-    const float card_y = theme_.padding;
+    const float card_y = full_window ? 0.0f : theme_.padding;
     const Rect card{card_x, card_y, card_width, std::max(0.0f, window_.height - 2 * card_y)};
     content_x_ = card.x + theme_.padding;
     content_width_ = std::max(0.0f, card.width - 2 * theme_.padding);
@@ -98,8 +100,8 @@ void Ui::begin_frame(float width, float height, const Input& input, float delta_
     workspace_width_ = content_width_;
     workspace_bottom_ = card.y + card.height;
     paint({DrawKind::fill, window_, theme_.canvas});
-    paint({DrawKind::fill, card, theme_.surface, theme_.radius});
-    paint({DrawKind::stroke, card, theme_.border, theme_.radius, 1});
+    paint({DrawKind::fill, card, theme_.surface, full_window ? 0.0f : theme_.radius});
+    if (!full_window) paint({DrawKind::stroke, card, theme_.border, theme_.radius, 1});
 }
 
 void Ui::end_frame() {
@@ -314,7 +316,9 @@ bool Ui::sidebar(std::string_view title, std::string_view subtitle, std::size_t&
     // The workspace takes the place of the default single-column card.
     commands_[1].bounds = shell;
     commands_[1].radius = 0;
-    commands_[2] = {DrawKind::fill, nav, sidebar_color};
+    const DrawCommand sidebar_background{DrawKind::fill, nav, sidebar_color};
+    if (commands_.size() == 2) paint(sidebar_background);
+    else commands_[2] = sidebar_background;
     label(brand, title, theme_.text, 16, true);
     label({brand.x, brand.y + 27, brand.width, 19}, subtitle, theme_.muted, 12);
 
