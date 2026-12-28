@@ -107,6 +107,10 @@ public:
     // Hosts should pass elapsed monotonic time between frames for transitions.
     void begin_frame(float width, float height, const Input& input = {}, float delta_seconds = 1.0f / 60.0f);
     void end_frame();
+    // Query after end_frame. Continue drawing while a control is transitioning.
+    [[nodiscard]] bool animation_active() const { return animation_active_; }
+    // A frame is needed for a transition or to finish a layout update.
+    [[nodiscard]] bool redraw_needed() const { return animation_active_ || redraw_needed_; }
     // The draw list and its text remain valid until the next begin_frame.
     [[nodiscard]] std::span<const DrawCommand> commands() const { return commands_; }
     [[nodiscard]] std::optional<Rect> caret_rect() const { return caret_rect_; }
@@ -230,6 +234,7 @@ private:
     float content_x_{}, content_width_{}, cursor_{}, pointer_x_{}, pointer_y_{};
     float workspace_width_{}, workspace_bottom_{};
     float motion_step_{};
+    bool animation_active_{}, redraw_needed_{};
     bool grouped_{}, first_group_row_{};
     Id focus_{}, popup_{}, previous_popup_{};
     std::size_t highlighted_{}, previous_highlighted_{}, frame_{};

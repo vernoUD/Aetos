@@ -19,6 +19,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 
 namespace aetos::win32 {
@@ -314,6 +315,9 @@ std::optional<LRESULT> InputAdapter::handle_message(HWND window, UINT message, W
         }
         break;
     }
+    case WM_MOUSELEAVE:
+        if (!captured_) pointer_x_ = pointer_y_ = -1.0f;
+        break;
     case WM_MOUSEWHEEL: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         if (ScreenToClient(window, &point)) {
@@ -725,6 +729,9 @@ struct SampleWindow {
     InputAdapter input;
     WindowSize size;
     bool closed = false;
+    bool redraw = true;
+    bool input_boundary = false;
+    bool tracking_mouse = false;
 };
 
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -734,12 +741,58 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
                          reinterpret_cast<LONG_PTR>(creation->lpCreateParams));
     }
     auto* state = reinterpret_cast<SampleWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (state) {
+        switch (message) {
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_MOUSEWHEEL:
+        case WM_KEYDOWN:
+        case WM_CHAR:
+        case WM_UNICHAR:
+        case WM_IME_STARTCOMPOSITION:
+        case WM_IME_COMPOSITION:
+        case WM_IME_ENDCOMPOSITION:
+        case WM_KILLFOCUS:
+        case WM_CANCELMODE:
+        case WM_CAPTURECHANGED:
+        case WM_SIZE:
+        case WM_DPICHANGED:
+            state->input_boundary = true;
+            state->redraw = true;
+            break;
+        case WM_MOUSEMOVE:
+            if (!state->tracking_mouse) {
+                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+                state->tracking_mouse = TrackMouseEvent(&track) != FALSE;
+            }
+            state->redraw = true;
+            break;
+        case WM_MOUSELEAVE:
+            state->tracking_mouse = false;
+            state->redraw = true;
+            break;
+        case WM_SETFOCUS:
+        case WM_SHOWWINDOW:
+        case WM_DISPLAYCHANGE:
+            state->redraw = true;
+            break;
+        default:
+            break;
+        }
+    }
     if (state && message != WM_DPICHANGED) {
         if (const auto result = state->input.handle_message(window, message, wparam, lparam)) {
             return *result;
         }
     }
     switch (message) {
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        BeginPaint(window, &paint);
+        EndPaint(window, &paint);
+        if (state) state->redraw = true;
+        return 0;
+    }
     case WM_GETMINMAXINFO: {
         if (!state) return DefWindowProcW(window, message, wparam, lparam);
         const UINT dpi = static_cast<UINT>(window_dpi(window));
@@ -824,9 +877,21 @@ HRESULT create_host_target(ID3D11Device* device, IDXGISwapChain1* swap_chain,
     return device->CreateRenderTargetView(back_buffer.Get(), nullptr, target.GetAddressOf());
 }
 
+bool wait_for_work(SampleWindow& state, HANDLE redraw_event, DWORD timeout = INFINITE) {
+    const DWORD count = redraw_event ? 1 : 0;
+    const DWORD result = MsgWaitForMultipleObjectsEx(count, redraw_event ? &redraw_event : nullptr,
+        timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    if (result == WAIT_FAILED) {
+        std::fprintf(stderr, "Aetos message wait failed (%lu)\n", GetLastError());
+        return false;
+    }
+    if (redraw_event && result == WAIT_OBJECT_0) state.redraw = true;
+    return true;
+}
+
 int render_sample(HWND window, SampleWindow& state, bool embedded,
                   const std::function<void(Ui&)>& draw, Theme theme, Font font,
-                  const FrameObserver& observer) {
+                  const FrameObserver& observer, HANDLE redraw_event) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     HRESULT result = create_device(device, context);
@@ -860,27 +925,52 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
     using FrameClock = std::chrono::steady_clock;
     using Milliseconds = std::chrono::duration<double, std::milli>;
     auto previous_frame = FrameClock::now();
+    bool idle = true;
+    bool follow_up = true;
+    bool occluded = false;
 
     while (!state.closed) {
-        MSG message{};
-        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-            if (message.message == WM_QUIT) {
-                return static_cast<int>(message.wParam);
+        if (!follow_up) {
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_QUIT) return static_cast<int>(message.wParam);
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+                // Publish the new hit boxes before dispatching another input that can use them.
+                if (state.input_boundary && !IsIconic(window) && !occluded) break;
             }
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
         }
-        if (state.closed) {
-            break;
-        }
+        if (state.closed) break;
         RECT client{};
         GetClientRect(window, &client);
         const UINT width = static_cast<UINT>(client.right - client.left);
         const UINT height = static_cast<UINT>(client.bottom - client.top);
         if (!width || !height || IsIconic(window)) {
-            WaitMessage();
+            follow_up = false;
+            idle = true;
+            if (!wait_for_work(state, nullptr)) return 1;
             continue;
         }
+        if (occluded) {
+            follow_up = false;
+            idle = true;
+            if (!wait_for_work(state, redraw_event, 100)) return 1;
+            result = swap_chain->Present(0, DXGI_PRESENT_TEST);
+            if (FAILED(result)) return 1;
+            occluded = result == DXGI_STATUS_OCCLUDED;
+            state.redraw = true;
+            continue;
+        }
+        // Consume requests before drawing so a request made during draw() survives.
+        if (redraw_event && WaitForSingleObject(redraw_event, 0) == WAIT_OBJECT_0) state.redraw = true;
+        if (!state.redraw && !follow_up && !ui.redraw_needed()
+                && width == current_width && height == current_height) {
+            idle = true;
+            if (!wait_for_work(state, redraw_event)) return 1;
+            continue;
+        }
+        state.redraw = false;
+        state.input_boundary = false;
         if (width != current_width || height != current_height) {
             renderer.release_target();
             host_target.Reset();
@@ -905,9 +995,13 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
         const float dpi = window_dpi(window);
         const float scale = 96.0f / dpi;
         const auto frame_start = FrameClock::now();
-        const float delta_seconds = std::chrono::duration<float>(frame_start - previous_frame).count();
+        const float delta_seconds = idle ? 1.0f / 60.0f
+            : std::chrono::duration<float>(frame_start - previous_frame).count();
+        idle = false;
         previous_frame = frame_start;
         auto input = state.input.take_frame();
+        // Application code can change state after it has submitted the affected widgets.
+        follow_up = !input.events.empty();
         input.metrics = renderer.text_metrics();
         const auto build_start = observer ? FrameClock::now() : FrameClock::time_point{};
         ui.begin_frame(static_cast<float>(width) * scale, static_cast<float>(height) * scale, input,
@@ -934,17 +1028,27 @@ int render_sample(HWND window, SampleWindow& state, bool embedded,
         if (FAILED(result)) {
             return 1;
         }
-        if (result == DXGI_STATUS_OCCLUDED) {
-            MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT);
-        }
+        occluded = result == DXGI_STATUS_OCCLUDED;
     }
     return 0;
 }
 
 } // namespace
 
+RedrawRequest::RedrawRequest() : event_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+    if (!event_) throw std::system_error(static_cast<int>(GetLastError()), std::system_category());
+}
+
+RedrawRequest::~RedrawRequest() {
+    CloseHandle(event_);
+}
+
+void RedrawRequest::request() const noexcept {
+    SetEvent(event_);
+}
+
 int run(const wchar_t* title, bool embedded, const std::function<void(Ui&)>& draw, Theme theme,
-        WindowSize size, Font font, const FrameObserver& observer) {
+        WindowSize size, Font font, const FrameObserver& observer, const RedrawRequest* redraw) {
     std::vector<std::wstring> paths;
     std::vector<std::wstring_view> path_views;
     if (!font.files.empty()) {
@@ -989,7 +1093,8 @@ int run(const wchar_t* title, bool embedded, const std::function<void(Ui&)>& dra
                                              nullptr, nullptr, instance, &state);
         if (window) {
             ShowWindow(window, SW_SHOW);
-            result = render_sample(window, state, embedded, draw, theme, font, observer);
+            result = render_sample(window, state, embedded, draw, theme, font, observer,
+                                   redraw ? redraw->event_ : nullptr);
             if (IsWindow(window)) {
                 DestroyWindow(window);
             }

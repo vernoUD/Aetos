@@ -70,6 +70,7 @@ void Ui::begin_frame(float width, float height, const Input& input, float delta_
     text_refs_.clear();
     scopes_.clear();
     grouped_ = first_group_row_ = false;
+    animation_active_ = redraw_needed_ = false;
     window_ = {0, 0, std::max(width, 0.0f), std::max(height, 0.0f)};
     clip_ = window_;
     clipboard_ = input.clipboard;
@@ -271,6 +272,8 @@ Ui::ControlMotion Ui::control_motion(Id widget, Rect bounds, bool checked) {
         motion.pressed = approach(motion.pressed, down, motion_step_ * 2.5f);
         motion.seen = frame_;
     }
+    animation_active_ |= motion.checked != static_cast<float>(checked)
+        || motion.hover != static_cast<float>(hover) || motion.pressed != static_cast<float>(down);
     return {smooth(motion.checked), smooth(motion.hover), smooth(motion.pressed), frame_};
 }
 

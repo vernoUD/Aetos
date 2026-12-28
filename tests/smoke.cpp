@@ -388,13 +388,16 @@ struct AnimatedControls {
 void test_control_motion() {
     AnimatedControls controls;
     controls.frame(0.0f);
+    check(!controls.ui.animation_active() && !controls.ui.redraw_needed(), "resting controls let a host idle");
     const auto off = controls.drawing();
     check(off.check_segments == 0, "an unchecked checkbox draws no checkmark");
 
     controls.turn_on(0.03f);
+    check(controls.ui.animation_active() && controls.ui.redraw_needed(), "a transition schedules another frame");
     const auto moving = controls.drawing();
     check(controls.checked && controls.switched, "motion updates both application values immediately");
     controls.frame(0.25f);
+    check(!controls.ui.animation_active() && !controls.ui.redraw_needed(), "the final animation frame can idle");
     const auto on = controls.drawing();
     check(on.check_segments == 2 && on.check_length > 0.0f, "the settled checkmark has two line segments");
     check(!find_text(controls.ui, "\xE2\x9C\x93"), "the checkmark does not need a text glyph");
@@ -415,6 +418,7 @@ void test_control_motion() {
     AnimatedControls reduced{.ui = aetos::Ui{reduced_theme}};
     reduced.frame(0.0f);
     reduced.turn_on(0.0f);
+    check(!reduced.ui.animation_active(), "reduced motion needs no animation frame");
     const auto snapped = reduced.drawing();
     check(snapped.check_segments == on.check_segments && snapped.check_length == on.check_length,
         "the checkmark snaps into place with reduced motion and zero delta");
@@ -435,6 +439,24 @@ void test_control_motion() {
         "the checkmark covers the same distance at equal elapsed time at 60 and 120 Hz");
     check(std::abs(hz60.thumb_center - hz120.thumb_center) < 0.01f,
         "the switch thumb reaches the same position at equal elapsed time at 60 and 120 Hz");
+
+    aetos::Ui hover_ui;
+    bool checked = false;
+    const auto draw_hover = [&](aetos::Input input, float delta) {
+        hover_ui.begin_frame(640, 480, input, delta);
+        hover_ui.checkbox("Hover", checked);
+        hover_ui.end_frame();
+        return hover_ui.animation_active();
+    };
+    check(!draw_hover({}, 0), "the checkbox starts at rest");
+    const auto bounds = text_bounds(hover_ui, "Hover");
+    const aetos::Input hover{.pointer_x = bounds.x + 1, .pointer_y = bounds.y + 1};
+    check(draw_hover(hover, 0.01f), "pointer movement alone starts a hover transition");
+    check(!draw_hover(hover, 0.25f), "the hover transition settles");
+    check(draw_hover({}, 0.01f), "leaving starts a transition back to rest");
+    hover_ui.begin_frame(640, 480);
+    hover_ui.end_frame();
+    check(!hover_ui.redraw_needed(), "removing an animated control lets the frame idle");
 }
 
 void test_change_review(float width) {

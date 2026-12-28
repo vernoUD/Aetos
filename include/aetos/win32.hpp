@@ -81,11 +81,30 @@ struct WindowSize {
 using GpuSample = std::pair<std::size_t, double>; // Earlier frame index and elapsed GPU milliseconds.
 using FrameObserver = std::function<void(double build_ms, double submit_ms, std::optional<GpuSample> gpu)>;
 
+class RedrawRequest {
+public:
+    RedrawRequest();
+    ~RedrawRequest();
+    RedrawRequest(const RedrawRequest&) = delete;
+    RedrawRequest& operator=(const RedrawRequest&) = delete;
+
+    // May be called from any thread. Synchronize access to application data separately.
+    void request() const noexcept;
+
+private:
+    HANDLE event_{};
+    friend int run(const wchar_t*, bool, const std::function<void(Ui&)>&, Theme,
+                   WindowSize, Font, const FrameObserver&, const RedrawRequest*);
+};
+
 // Sample runner. In embedded mode the simulated host draws its background before
 // submitting the same caller UI to Aetos.
 // Relative font paths are resolved from the executable directory.
 // Observer timings cover UI building and renderer submission, before presentation.
+// A redraw request object can be used by one runner at a time and must outlive
+// run() and all threads that call request().
 int run(const wchar_t* title, bool embedded, const std::function<void(Ui&)>& draw,
-        Theme theme = {}, WindowSize size = {}, Font font = {}, const FrameObserver& observer = {});
+        Theme theme = {}, WindowSize size = {}, Font font = {}, const FrameObserver& observer = {},
+        const RedrawRequest* redraw = nullptr);
 
 }
