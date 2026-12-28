@@ -243,6 +243,12 @@ bool Ui::split_panes(std::string_view key, float height, float& left_fraction, S
 
 void Ui::table(std::string_view key, std::span<const Column> columns, std::size_t rows,
         float height, float row_height, const std::function<void(std::size_t, std::size_t)>& draw_cell) {
+    table(key, columns, rows, height, row_height, draw_cell, {});
+}
+
+void Ui::table(std::string_view key, std::span<const Column> columns, std::size_t rows,
+        float height, float row_height, const std::function<void(std::size_t, std::size_t)>& draw_cell,
+        const std::function<void(std::size_t)>& draw_header) {
     height = positive_dimension(height);
     if (columns.empty() || height == 0.0f || positive_dimension(row_height) == 0.0f
             || !draw_cell) return;
@@ -261,12 +267,51 @@ void Ui::table(std::string_view key, std::span<const Column> columns, std::size_
     for (const Column& column : columns) total_weight += column_weight(column);
     double weight = 0.0;
     float column_x = header.x;
-    for (const Column& column : columns) {
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+        const Column& column = columns[i];
         weight += column_weight(column);
         const float right = header.x + columns_width * static_cast<float>(weight / total_weight);
         const Rect bounds{column_x, header.y, right - column_x, header_height};
-        label(inset_cell(bounds), column.label, theme_.muted, theme_.font_size, true);
         column_x = right;
+        const Rect content = inset_cell(bounds);
+        if (!draw_header) {
+            label(content, column.label, theme_.muted, theme_.font_size, true);
+            continue;
+        }
+        const Rect cell_clip = intersection(header_clip, bounds);
+        if (cell_clip.width <= 0.0f || cell_clip.height <= 0.0f) continue;
+        const Rect previous_clip = clip_;
+        const float next_cursor = cursor_;
+        const bool previous_first_group_row = first_group_row_;
+        clip_ = cell_clip;
+        cursor_ = content.y;
+        content_x_ = content.x;
+        content_width_ = content.width;
+        paint({DrawKind::clip_begin, cell_clip});
+        std::array<char, std::numeric_limits<std::size_t>::digits10 + 2> column_key{};
+        const auto encoded = std::to_chars(column_key.data(), column_key.data() + column_key.size(), i);
+        push_id(key);
+        push_id("header");
+        push_id({column_key.data(), static_cast<std::size_t>(encoded.ptr - column_key.data())});
+        const auto leave_header = [&] {
+            pop_id();
+            pop_id();
+            pop_id();
+            paint({DrawKind::clip_end, cell_clip});
+            clip_ = previous_clip;
+            cursor_ = next_cursor;
+            content_x_ = header.x;
+            content_width_ = header.width;
+            first_group_row_ = previous_first_group_row;
+        };
+        try {
+            draw_header(i);
+        } catch (...) {
+            leave_header();
+            paint({DrawKind::clip_end, header_clip});
+            throw;
+        }
+        leave_header();
     }
     paint({DrawKind::clip_end, header_clip});
 

@@ -169,6 +169,11 @@ public:
     void table(std::string_view key, std::span<const Column> columns, std::size_t rows,
         float height, float row_height,
         const std::function<void(std::size_t row, std::size_t column)>& draw_cell);
+    // Draw each fixed header cell in its own clipped layout and ID scope.
+    void table(std::string_view key, std::span<const Column> columns, std::size_t rows,
+        float height, float row_height,
+        const std::function<void(std::size_t row, std::size_t column)>& draw_cell,
+        const std::function<void(std::size_t column)>& draw_header);
     Widget custom(std::string_view key, float height);
     [[nodiscard]] Rect canvas(float height);
     void fill(Rect bounds, Color color, float radius = 0);

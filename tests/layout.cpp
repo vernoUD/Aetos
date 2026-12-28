@@ -374,6 +374,38 @@ void test_virtual_table() {
     check(changed == first_record, "a scrolled table cell can still be edited by pointer");
 }
 
+void test_interactive_headers() {
+    constexpr std::array<aetos::Ui::Column, 2> columns{{{"Name", 2}, {"Value", 1}}};
+    aetos::Ui ui;
+    std::optional<std::size_t> activation;
+    std::array<aetos::Rect, 2> header_bounds{};
+    aetos::Rect after{};
+    const auto frame = [&](std::initializer_list<aetos::Event> events = {}) {
+        activation.reset();
+        ui.begin_frame(640, 400, {.events = events});
+        ui.table("Sortable", columns, 10'000, 120, 30, [&](std::size_t, std::size_t) {
+            ui.text("Cell");
+        }, [&](std::size_t col) {
+            const auto header = ui.custom("Sort", ui.theme().control_height);
+            header_bounds[col] = header.bounds;
+            if (header.activated) activation = col;
+        });
+        after = ui.canvas(20);
+        ui.end_frame();
+    };
+    frame();
+    check_clips(ui.commands(), 2);
+    check(header_bounds[0].width > header_bounds[1].width
+            && header_bounds[0].x + header_bounds[0].width < header_bounds[1].x
+            && after.width > header_bounds[0].width,
+        "interactive headers use independent cells and restore the layout");
+    frame({key(aetos::Key::tab), key(aetos::Key::tab), key(aetos::Key::space)});
+    check(activation == 1, "keyboard reaches the second independent table header");
+    const auto point = center(header_bounds[0]);
+    frame({pointer(aetos::EventKind::pointer_down, point), pointer(aetos::EventKind::pointer_up, point)});
+    check(activation == 0, "pointer activates the first table header");
+}
+
 } // namespace
 
 int main() {
@@ -384,6 +416,7 @@ int main() {
     test_responsive_workspace(650.0f);
     test_responsive_workspace(1280.0f);
     test_virtual_table();
+    test_interactive_headers();
     aetos::Ui ui;
     constexpr std::array<std::string_view, 2> actions{"Clear", "Reset"};
     const auto frame = [&](std::initializer_list<aetos::Event> events) {

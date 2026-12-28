@@ -52,3 +52,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
         add_test(NAME aetos.${test_name} COMMAND aetos_${test_name}_test)
     endforeach()
 endif()
+
+if((WIN32 AND AETOS_BUILD_EXAMPLES) OR (PROJECT_IS_TOP_LEVEL AND BUILD_TESTING))
+    add_subdirectory(examples/process_monitor)
+endif()
