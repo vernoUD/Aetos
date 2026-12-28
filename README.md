@@ -6,7 +6,7 @@ Aetos is designed to be easy to use and customize. Build a working panel in a fe
 
 Use the built-in window runner for a standalone tool or embed Aetos in an existing Win32 application. The portable core produces draw commands that the Windows backend renders with Direct2D and DirectWrite.
 
-**Project status:** Early development. The public API is subject to change.
+**Project status:** Early development. The public API is subject to change. See the [0.2.0 changelog](CHANGELOG.md).
 
 ## Quick start
 
@@ -29,7 +29,7 @@ int main() {
 }
 ```
 
-The window runner calls the UI function each frame. Controls use the supplied values directly and report changes through their return values. See the [complete example](examples/quickstart.cpp).
+The window runner calls the UI function when it needs to draw. Controls use the supplied values directly and report changes through their return values. See the [complete example](examples/quickstart.cpp).
 
 ## Build
 
@@ -72,6 +72,10 @@ To consume an installation, run `cmake --install build --config Release --prefix
 
 For an existing Win32 application, forward window messages to `InputAdapter`, submit widgets between `Ui::begin_frame` and `Ui::end_frame`, and call `Renderer::paint` with the host’s swap chain. The host handles resizing and presentation.
 
+### Redraw on demand
+
+Pass a pointer to a `win32::RedrawRequest` as the final argument to `run()` if application data can change while the window is idle. Call `request()` from any thread after publishing the update. Synchronize the data separately and keep the request object alive until the runner and requesting threads have finished. Hosts with their own loop can check `Ui::redraw_needed()` after `end_frame()` to schedule another frame. `Ui::animation_active()` reports ongoing control transitions.
+
 ### Device loss in an embedded host
 
 The built-in runner recreates its graphics resources on DXGI device removal or reset and keeps the same `Ui`. It exits with an HRESULT in the log after three consecutive recovery attempts without a successful present.
@@ -81,9 +85,24 @@ When you own the swap chain, check `ResizeBuffers`, `Renderer::paint`, and `Pres
 ## UI capabilities
 
 - **Editing** — UTF-8 text fields, selection, clipboard, undo and redo, integer inputs, and sliders. The Win32 adapter handles IME composition and committed text.
-- **Composition** — Groups, columns, scroll regions, virtualized tables, popup menus, and primitives for custom drawing and input handling.
+- **Composition** — Groups, columns, resizable split panes, scroll regions, virtualized tables, popup menus, and primitives for custom drawing and input handling.
 - **Appearance** — Runtime themes for colors, spacing, and motion, plus animated checkboxes and switches. Set `Theme::motion_seconds` to zero for immediate transitions.
 - **Rendering** — Draw commands remain valid until the next frame begins. The Windows backend supports app-supplied font files and host-owned swap chains.
+
+## Use a full-window layout
+
+Set `theme.frame_layout = aetos::FrameLayout::full_window` and pass the theme to `win32::run()` or the `Ui` constructor. The centered card is the default. To divide the content, keep a fraction in application state and pass it to `split_panes()`.
+
+```cpp
+float left_fraction = 0.6f; // Keep this value between frames.
+
+// Inside the draw callback:
+ui.split_panes("Editor", 320.0f, left_fraction, {.min_left = 160, .min_right = 120},
+    [&] { ui.heading("Files"); },
+    [&] { ui.heading("Inspector"); });
+```
+
+Drag the divider or focus it with Tab and use Left, Right, Home, and End. Sizes are in device-independent pixels. If the window is too narrow for both minimum widths, the panes share the available space in proportion to their minimums. Widening the window restores the preferred split.
 
 ## License
 
